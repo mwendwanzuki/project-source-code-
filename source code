@@ -1,0 +1,166 @@
+#include <WiFi.h>
+#include <HTTPClient.h>
+#include <EmonLib.h>  
+
+
+const char* ssid = "YOUR_WIFI_SSID";
+const char* password = "YOUR_WIFI_PASSWORD";
+
+String BOTtoken = "YOUR_TELEGRAM_BOT_TOKEN";   // from BotFather
+String CHAT_ID  = "YOUR_TELEGRAM_CHAT_ID";     // your chat ID
+
+
+class Appliance {
+private:
+    EnergyMonitor sensor;
+    int pin;
+    float calibration;
+    float monthlyConsumption;
+
+public:
+    Appliance(int sensorPin, float calFactor) {
+        pin = sensorPin;
+        calibration = calFactor;
+        monthlyConsumption = 0;
+        sensor.current(pin, calibration);
+    }
+
+    void logHourly() {
+        double Irms = sensor.calcIrms(1480); // measure RMS current
+        monthlyConsumption += (Irms * 230.0) / 1000.0; // convert to kWh
+    }
+
+    float getConsumption() const {
+        return monthlyConsumption;
+    }
+
+    void reset() {
+        monthlyConsumption = 0;
+    }
+};
+
+
+class SmartMeter {
+private:
+    Appliance* appliances[10]; // support up to 10 appliances
+    int count;
+    float tariff;
+
+public:
+    SmartMeter(float tariffRate) {
+        count = 0;
+        tariff = tariffRate;
+    }
+
+    void addAppliance(Appliance* app) {
+        if (count < 10) {
+            appliances[count++] = app;
+        }
+    }
+
+    void logAll() {
+        for (int i = 0; i < count; i++) {
+            appliances[i]->logHourly();
+        }
+    }
+
+    String generateReport() {
+        float totalConsumption = 0;
+        float totalCost = 0;
+        String report = "📊 Monthly Energy Report:\n";
+
+        for (int i = 0; i < count; i++) {
+            float cons = appliances[i]->getConsumption();
+            float cost = cons * tariff;
+            totalConsumption += cons;
+            totalCost += cost;
+
+            report += "Appliance " + String(i+1) + ": " +
+                      String(cons, 2) + " kWh, " +
+                      String(cost, 2) + " KES\n";
+        }
+
+        report += "Total: " + String(totalConsumption, 2) + " kWh\n";
+        report += "Cost: " + String(totalCost, 2) + " KES";
+
+        return report;
+    }
+
+    void resetAll() {
+        for (int i = 0; i < count; i++) {
+            appliances[i]->reset();
+        }
+    }
+};
+
+
+class TelegramReporter {
+public:
+    static void sendMessage(const String& message) {
+        if (WiFi.status() == WL_CONNECTED) {
+            HTTPClient http;
+            String url = "https://api.telegram.org/bot" + BOTtoken +
+                         "/sendMessage?chat_id=" + CHAT_ID +
+                         "&text=" + message;
+
+            http.begin(url);
+            int httpCode = http.GET();
+
+            if (httpCode > 0) {
+                Serial.println("Telegram message sent successfully!");
+            } else {
+                Serial.println("Error sending Telegram message: " + String(httpCode));
+            }
+
+            http.end();
+        } else {
+            Serial.println("WiFi not connected, cannot send Telegram message.");
+        }
+    }
+};
+
+
+Appliance appliance1(34, 111.1);
+Appliance appliance2(35, 111.1);
+Appliance appliance3(32, 111.1);
+
+SmartMeter meter(25.0); // tariff = 25 KES/kWh
+
+unsigned long lastLog = 0;
+unsigned long lastReport = 0;
+
+
+void setup() {
+    Serial.begin(115200);
+
+  
+    WiFi.begin(ssid, password);
+    while (WiFi.status() != WL_CONNECTED) {
+        delay(1000);
+        Serial.println("Connecting to WiFi...");
+    }
+    Serial.println("Connected to WiFi");
+
+
+    meter.addAppliance(&appliance1);
+    meter.addAppliance(&appliance2);
+    meter.addAppliance(&appliance3);
+}
+
+void loop() {
+    unsigned long currentMillis = millis();
+
+    if (currentMillis - lastLog >= 3600000) { r
+        lastLog = currentMillis;
+        meter.logAll();
+        Serial.println("Hourly consumption logged.");
+    }
+
+  
+    if (currentMillis - lastReport >= 60000) {
+        lastReport = currentMillis;
+        String report = meter.generateReport();
+        TelegramReporter::sendMessage(report);
+        meter.resetAll();
+    }
+}
